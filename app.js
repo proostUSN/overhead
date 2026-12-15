@@ -447,6 +447,7 @@ async function pollTrack(now) {
     if (a) {
       if (here) { a.dist = distMi(here.lat, here.lon, a.lat, a.lon); a.brg = bearing(here.lat, here.lon, a.lat, a.lon); }
       a.tracked = true; track.a = a; track.lastSeen = Date.now(); track.status = '';
+      if (track.board) { track.board = false; ride.declined.delete(a.hex); startRide(a); setTimeout(() => poll(true), 0); }
       enrichTop([a]);
     } else {
       track.a = track.a && Date.now() - track.lastSeen < 120e3 ? track.a : null;   // keep the last fix briefly
@@ -592,6 +593,10 @@ function initTrackUI() {
     setTimeout(() => $('t-q').focus(), 50);
   });
   $('t-cancel').addEventListener('click', () => trackDlg.close());
+  $('t-ride').addEventListener('click', () => {
+    const q = $('t-q').value.trim(); if (!q) return;
+    trackDlg.close(); startTrack(q); track.board = true;
+  });
   $('t-stop').addEventListener('click', () => { trackDlg.close(); stopTrack(); });
   $('trackForm').addEventListener('submit', e => {
     e.preventDefault();
