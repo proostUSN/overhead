@@ -340,7 +340,10 @@ function startLocation() {
       const airborne = altM != null && (altM > 3500 || (altM > 600 && typeof c.speed === 'number' && c.speed > 45));
       gps = { lat: c.latitude, lon: c.longitude, acc: c.accuracy, altM, airborne, heading: typeof c.heading === 'number' ? c.heading : null, at: Date.now() };
       if (!ride.hex) here = gps;
-      else if (here && !airborne && distMi(gps.lat, gps.lon, here.lat, here.lon) > 15) endRide();   // a fresh fix far from the plane: not on it
+      // Only a precise GPS fix on the ground, far from the plane, says you're not on it. (Aboard, phones often
+      // get rough Wi-Fi-based fixes that can be miles off, or stale ones; those must not end the ride.)
+      else if (here && !airborne && c.accuracy != null && c.accuracy < 100 && Date.now() - ride.since > 120e3
+               && distMi(gps.lat, gps.lon, here.lat, here.lon) > 15) endRide();
       locError = null; if (first) poll(true);
     },
     e => { locError = e.code === 1 ? 'Location permission is off. Allow it for this site, or set a fixed point in Settings.' : 'Couldn’t get your location yet.'; render(); },
