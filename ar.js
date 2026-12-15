@@ -450,7 +450,7 @@ function drawAircraft(B, T, here, now) {
     const far = isTr && sp.dM > range * 1609.344;
     return { a, p, sp, isTr, far, v: fromAzEl(sp.az, far ? Math.max(sp.el, 0.6 - horizonDip()) : sp.el) };
   }).sort((x, y) => y.sp.range - x.sp.range);           // far first, near on top
-  const edge = [];
+  const edge = [], labels = [];
   for (const it of items) {
     const s = project(it.v, B);
     if (!onScreen(s, 10)) { edge.push({ it, s }); continue; }
@@ -474,16 +474,31 @@ function drawAircraft(B, T, here, now) {
     const w1 = ctx.measureText(name).width;
     ctx.font = '500 14.5px -apple-system,system-ui,sans-serif';
     const w2 = Math.max(ctx.measureText(line2).width, ctx.measureText(typ).width, asp ? ctx.measureText(asp).width : 0);
-    const bw = Math.max(w1, w2) + 22, bh = asp ? 86 : 68;
-    // Put the box below the aircraft (in the leveled frame), or above it if that would run off screen.
-    let off = size * 0.55 + 8;
+    labels.push({ it, s, size, name, typ, line2, asp, bw: Math.max(w1, w2) + 22, bh: asp ? 86 : 68 });
+  }
+  // Labels: laid out after all the aircraft, nearest first, each moved down (or up) until it overlaps no other.
+  const taken = [], M = margins(false);
+  const hits = (b) => taken.some(t => b[0] < t[0] + t[2] + 4 && t[0] < b[0] + b[2] + 4 && b[1] < t[1] + t[3] + 4 && t[1] < b[1] + b[3] + 4);
+  labels.sort((x, y) => x.it.sp.range - y.it.sp.range);
+  for (const L of labels) {
+    const { it, s, size, name, typ, line2, asp, bw, bh } = L;
     const at = d => [s.x - Math.sin(roll) * d, s.y + Math.cos(roll) * d];
-    const [cxB, cyB] = at(off + bh / 2);
-    const hx = rollQ % 2 ? bh / 2 : bw / 2, hy = rollQ % 2 ? bw / 2 : bh / 2, M = margins(false);
-    if (cxB - hx < M.left - 26 || cxB + hx > W - M.right + 26 || cyB - hy < M.top - 26 || cyB + hy > H - M.bottom + 26) off = -(size * 0.55 + 8) - bh;
     let shift = 0;
     if (Math.abs(roll) < 0.3) shift = Math.max(8 - (s.x - bw / 2), Math.min(0, W - 8 - (s.x + bw / 2)));
+    const hx = rollQ % 2 ? bh / 2 : bw / 2, hy = rollQ % 2 ? bw / 2 : bh / 2;
+    const below = size * 0.55 + 8, above = -(size * 0.55 + 8) - bh, step = bh + 8;
+    const tries = [below, above, below + step, above - step, below + 2 * step, above - 2 * step, below + 3 * step];
+    const boxAt = off => { const [cx, cy] = at(off + bh / 2); return [cx + shift - hx, cy - hy, hx * 2, hy * 2]; };
+    const onScr = b => b[0] > M.left - 26 && b[0] + b[2] < W - M.right + 26 && b[1] > M.top - 26 && b[1] + b[3] < H - M.bottom + 26;
+    let off = tries.find(o => { const b = boxAt(o); return onScr(b) && !hits(b); });
+    if (off == null) off = tries.find(o => onScr(boxAt(o))) ?? below;
+    const box = boxAt(off); taken.push(box);
     leveled(s.x, s.y, () => {
+      if (off !== below && off !== above) {                       // moved: a thin line back to its aircraft
+        ctx.strokeStyle = T.pill; ctx.lineWidth = 2; ctx.globalAlpha = 0.8;
+        ctx.beginPath(); ctx.moveTo(shift * 0.2, off > 0 ? size * 0.3 : -size * 0.3); ctx.lineTo(shift, off > 0 ? off : off + bh); ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
       ctx.fillStyle = T.pill; roundRect(shift - bw / 2, off, bw, bh, 11); ctx.fill();
       ctx.fillStyle = T.pillInk; ctx.textAlign = 'center';
       ctx.font = '700 18px -apple-system,system-ui,sans-serif'; ctx.fillText(name, shift, off + 21);
