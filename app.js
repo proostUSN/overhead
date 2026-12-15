@@ -147,7 +147,7 @@ function normalize(raw, nowSec) {
       hex: String(x.hex || '').replace(/^~/, '').toLowerCase(),
       callsign: String(x.flight || '').trim(),
       reg: x.r || '', type: x.t || '', desc: x.desc || '', op: x.ownOp || '',
-      alt, ground, gs: x.gs ?? null, track: x.track ?? x.true_heading ?? x.mag_heading ?? null,
+      alt, altGeom: ground ? null : (typeof x.alt_geom === 'number' ? x.alt_geom : null), ground, gs: x.gs ?? null, track: x.track ?? x.true_heading ?? x.mag_heading ?? null,
       vrate: x.baro_rate ?? x.geom_rate ?? null,
       lat: x.lat ?? x.lastPosition?.lat, lon: x.lon ?? x.lastPosition?.lon,
       seenPos: x.seen_pos ?? x.seen ?? 0,
@@ -333,9 +333,16 @@ function startLocation() {
   if (!('geolocation' in navigator)) { locError = 'This browser can’t share your location. Set a fixed point in Settings.'; return; }
   if (!window.isSecureContext) { locError = 'Location needs HTTPS. Open the app from its https:// link, or set a fixed point in Settings.'; return; }
   watchId = navigator.geolocation.watchPosition(
-    p => { const first = !here; here = { lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy, altM: p.coords.altitude }; locError = null; if (first) poll(true); },
+    p => {
+      const first = !here, c = p.coords;
+      // GPS height (metres) and ground speed (m/s), when the phone gives them. Airborne: high, or moving faster than any car.
+      const altM = typeof c.altitude === 'number' && (c.altitudeAccuracy == null || c.altitudeAccuracy < 150) ? c.altitude : null;
+      const airborne = altM != null && (altM > 3500 || (altM > 600 && typeof c.speed === 'number' && c.speed > 45));
+      here = { lat: c.latitude, lon: c.longitude, acc: c.accuracy, altM, airborne, heading: typeof c.heading === 'number' ? c.heading : null };
+      locError = null; if (first) poll(true);
+    },
     e => { locError = e.code === 1 ? 'Location permission is off. Allow it for this site, or set a fixed point in Settings.' : 'Couldn’t get your location yet.'; render(); },
-    { enableHighAccuracy: false, maximumAge: 30000, timeout: 20000 }
+    { enableHighAccuracy: true, maximumAge: 15000, timeout: 20000 }
   );
 }
 
@@ -348,7 +355,7 @@ async function poll(now) {
   if (!here && cfg.demo) here = { lat: cfg.lat ?? 30.6, lon: cfg.lon ?? -97.2, fixed: true }; // demo needs a centre
   if (here) {
     try {
-      const { list, label } = await getTraffic(here.lat, here.lon);
+      let { list, label } = await getTraffic(here.lat, here.lon);
       const seen = new Set();
       for (const a of list) {
         a.dist = distMi(here.lat, here.lon, a.lat, a.lon);
@@ -357,6 +364,8 @@ async function poll(now) {
         const tr = state.trails.get(a.hex) || []; tr.push([a.lat, a.lon]); if (tr.length > 12) tr.shift(); state.trails.set(a.hex, tr);
       }
       for (const k of state.trails.keys()) if (!seen.has(k)) state.trails.delete(k);
+      state.aboard = here.airborne ? aboardOf(list) : null;
+      if (state.aboard) list = list.filter(a => a !== state.aboard);
       const inside = list.filter(a => a.dist <= cfg.radiusMi && (cfg.showGround || !a.ground)).sort((x, y) => x.dist - y.dist);
       state.wider = list.length;
       if (inside.length) state.last = { name: flightLabel(inside[0]), at: Date.now() };
@@ -450,6 +459,50 @@ function stopTrack() {
   track.q = ''; track.a = null; track.status = ''; store(TRACK_KEY, {});
   render();
 }
+/* ---------- when you're flying ---------- */
+// The aircraft you're sitting in: closest one, at your height, going your way.
+function aboardOf(list) {
+  if (!here || !here.airborne || here.altM == null) return null;
+  let best = null, bestScore = Infinity;
+  for (const a of list) {
+    if (a.ground || a.dist == null || a.dist > 3) continue;
+    const hM = (a.altGeom ?? a.alt);
+    if (hM == null) continue;
+    const dAlt = Math.abs(hM * 0.3048 - here.altM);
+    if (dAlt > 700) continue;
+    if (here.heading != null && a.track != null && Math.abs(((a.track - here.heading) + 540) % 360 - 180) > 45) continue;
+    const score = a.dist + dAlt / 1000;
+    if (score < bestScore) { best = a; bestScore = score; }
+  }
+  if (best) enrichTop([best]);
+  return best;
+}
+// "3,000 ft below you", shown only while you're in the air.
+function relAlt(a) {
+  if (!here || !here.airborne || here.altM == null || a.ground) return '';
+  const h = a.altGeom ?? a.alt; if (h == null) return '';
+  const dFt = h - here.altM * 3.28084;
+  if (Math.abs(dFt) < 300) return 'your level';
+  const n = metric() ? `${Math.round(Math.abs(dFt) * 0.3048 / 10) * 10} m` : `${(Math.round(Math.abs(dFt) / 100) * 100).toLocaleString()} ft`;
+  return `${n} ${dFt > 0 ? 'above' : 'below'}`;
+}
+function aboardHTML() {
+  const a = state.aboard;
+  if (!a || !here?.airborne) return '';
+  const mph = a.gs != null ? a.gs * 1.15078 : 0, r = routeOf(a), notes = [];
+  if (r && r.to && r.to.lat != null && mph > 60) {
+    const d = distMi(a.lat, a.lon, r.to.lat, r.to.lon), min = Math.round(d / mph * 60 + (d > 60 ? 8 : 3));
+    notes.push(`About ${min < 90 ? min + ' min' : Math.floor(min / 60) + ' h ' + (min % 60) + ' min'} to ${r.to.code}`);
+  }
+  return `<article class="card trackcard" data-open="${a.hex}" tabindex="0" aria-label="You're aboard ${esc(flightLabel(a))}, tap for details">
+    <div class="tk"><b>You're aboard</b></div>
+    <header class="head"><div class="logo">${logoHTML(a)}</div><div class="ident"><h2 class="fno">${esc(flightLabel(a))}</h2>${airlineName(a) ? `<div class="airline">${esc(airlineName(a))}</div>` : ''}</div>
+      <div class="where"><b>${fmtAlt(a)}</b><span>${a.gs != null ? fmtSpd(a.gs) : ''}</span></div></header>
+    ${notes.map(l => `<p class="tline">${esc(l)}</p>`).join('')}
+    ${progressHTML(a)}
+  </article>`;
+}
+
 // Where it's going and when, in plain words.
 function trackNotes(a) {
   const out = [];
@@ -785,7 +838,7 @@ function cardHTML(a) {
     </header>
     <div class="acft"><span>${esc(typeName(a))}</span>${tail && tail.replace(/-/g,'') !== flightLabel(a).replace(/[ -]/g,'') ? `<span class="tail">${esc(tail)}</span>` : ''}</div>
     <dl class="stats">
-      ${statHTML('Altitude', altValue(a), vr)}
+      ${statHTML('Altitude', altValue(a), relAlt(a) || vr)}
       ${statHTML('Speed', a.gs != null ? (metric() ? `${Math.round(a.gs * 1.852)}<small> km/h</small>` : `${mph}<small> mph</small>`) : '—', a.gs != null && !metric() ? `${Math.round(a.gs)} kt` : '')}
       ${statHTML('Heading', a.track != null ? `${Math.round(a.track)}°` : '—', a.track != null ? cardinal(a.track) : '')}
     </dl>
@@ -875,11 +928,11 @@ function render() {
   $('tabs').hidden = !cfg.kiosk || state.list.length < 2;
   $('tabs').querySelector('.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   if (track.a && here) { track.a.dist = distMi(here.lat, here.lon, track.a.lat, track.a.lon); track.a.brg = bearing(here.lat, here.lon, track.a.lat, track.a.lon); }
-  const pinned = cfg.kiosk ? '' : trackHTML();
+  const pinned = cfg.kiosk ? '' : aboardHTML() + trackHTML();
   $('stage').innerHTML = pinned + (!state.list.length ? emptyHTML() : cfg.kiosk ? cardHTML(a) : state.list.map(cardHTML).join(''));
   $('where').textContent = here ? `Within ${fmtDist(cfg.radiusMi).replace('.0 ', ' ')} of ${here.fixed ? 'your spot' : 'you'}` : 'Spot-Air';
   statusLine();
-  if (sheetOpen) { const d = state.list.find(x => x.hex === sheetOpen) || (state.all || []).find(x => x.hex === sheetOpen) || (track.a?.hex === sheetOpen ? track.a : null); if (d) $('sheetInner').innerHTML = detailHTML(d); }
+  if (sheetOpen) { const d = state.list.find(x => x.hex === sheetOpen) || (state.all || []).find(x => x.hex === sheetOpen) || (track.a?.hex === sheetOpen ? track.a : null) || (state.aboard?.hex === sheetOpen ? state.aboard : null); if (d) $('sheetInner').innerHTML = detailHTML(d); }
 }
 function statusLine() {
   const el = $('status'); let txt = '', cls = '';
@@ -895,7 +948,7 @@ function statusLine() {
 /* ---------- interaction (read-only: pick a tab, open details) ---------- */
 let sheetOpen = null;
 function openDetail(hex) {
-  const a = state.list.find(x => x.hex === hex) || (state.all || []).find(x => x.hex === hex) || (track.a?.hex === hex ? track.a : null); if (!a) return;
+  const a = state.list.find(x => x.hex === hex) || (state.all || []).find(x => x.hex === hex) || (track.a?.hex === hex ? track.a : null) || (state.aboard?.hex === hex ? state.aboard : null); if (!a) return;
   sheetOpen = hex;
   if (!cfg.demo) want('photo', a.hex, () => lookupPhoto({ ...a, reg: a.reg || enrich.ac.get(a.hex)?.reg }));
   $('sheetInner').innerHTML = detailHTML(a);
@@ -990,7 +1043,7 @@ window.overheadDebug = () => ({ list: state.list.map(a => ({ cs: a.callsign, hex
 window.Overhead = {
   get here() { return here; }, get list() { return state.list; }, get all() { return state.all || state.list; },
   get updated() { return state.updated; }, get metric() { return metric(); }, get kiosk() { return !!cfg.kiosk; },
-  get tracked() { return track.a; }, get trackUpdated() { return track.lastSeen; },
+  get tracked() { return track.a; }, get aboard() { return state.aboard; }, get trackUpdated() { return track.lastSeen; },
   setSkyRange(mi) { skyRangeMi = mi; poll(true); },
   distMi, bearing, sunPos, moonPos, skyPhase, flightLabel, typeName, openDetail, routeOf,
 };

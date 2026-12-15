@@ -93,6 +93,11 @@ function currentBasis() {
 
 /* ---------- projection ---------- */
 const SKY_RANGE_MI = 10;                              // the sky view shows aircraft out to 10 miles
+const SKY_RANGE_AIR_MI = 40;                          // ...and 40 when you're flying, where you can see much farther
+let lastRange = 0;
+const skyRange = () => (O.here && O.here.airborne ? SKY_RANGE_AIR_MI : SKY_RANGE_MI);
+// How far below eye level the real horizon is, from your height (about 3° at 30,000 ft).
+const horizonDip = () => { const h = O.here && O.here.altM > 0 ? O.here.altM : 0; return deg(Math.acos(R_EARTH / (R_EARTH + h))); };
 const LONG_FOV = 62;                                    // phone main camera, along the screen's long side
 let W = 0, H = 0, DPR = 1, FPX = 1;
 function project(v, B) {
@@ -112,6 +117,7 @@ function extrapolate(a, now, since) {
     lon += (d * Math.sin(rad(a.track))) / (M_PER_DEG * Math.cos(rad(lat)));
   }
   if (alt != null && a.vrate != null) alt += a.vrate * age / 60;
+  if (a.altGeom != null && a.alt != null && alt != null) alt += a.altGeom - a.alt;   // true height, when sent
   return { lat, lon, alt };
 }
 function skyPoint(here, p) {
@@ -335,11 +341,12 @@ function drawBackdrop(B, T) {
 function drawGrid(B, T) {
   // Horizon line with compass points, and faint rings at 30° and 60° up.
   ctx.lineWidth = 1.5; ctx.strokeStyle = T.line;
+  const dip = horizonDip();
   for (const [el, dash, w] of [[0, [], 1.5], [30, [3, 7], 1], [60, [3, 7], 1]]) {
     ctx.setLineDash(dash); ctx.lineWidth = w; ctx.strokeStyle = el ? T.soft : T.line;
     ctx.beginPath(); let pen = false;
     for (let az = 0; az <= 360; az += 3) {
-      const p = project(fromAzEl(az, el), B);
+      const p = project(fromAzEl(az, el || -dip), B);
       if (p.z <= 0.05) { pen = false; continue; }
       pen ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y); pen = true;
     }
@@ -413,7 +420,7 @@ function drawTrackedFar(it, s, T, B, light, now) {
   drawModel(kind, it.a, s.x, s.y, size, it.v, B, T, light, now);
   ctx.strokeStyle = GOLD; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(s.x, s.y, size * 0.62, 0, 7); ctx.stroke();
   const el = it.sp.el, mi = it.sp.dM / 1609.344;
-  const where = el < 0 ? 'below the horizon' : `${Math.max(1, Math.round(el))}° up`;
+  const where = el < -horizonDip() ? 'below the horizon' : el < -0.5 ? `${Math.round(-el)}° down` : `${Math.max(1, Math.round(el))}° up`;
   const line1 = `★ ${O.flightLabel(it.a)}`, line2 = `${O.metric ? Math.round(mi * 1.609) + ' km' : Math.round(mi) + ' mi'} · ${where}`;
   ctx.font = '700 17px -apple-system,system-ui,sans-serif'; const w1 = ctx.measureText(line1).width;
   ctx.font = '500 14px -apple-system,system-ui,sans-serif'; const w2 = ctx.measureText(line2).width;
@@ -431,15 +438,17 @@ function drawAircraft(B, T, here, now) {
   markers = [];
   const sun = O.sunPos(here.lat, here.lon, new Date(now));
   const light = sun.alt > 0 ? fromAzEl(sun.az, sun.alt) : unit([0.3, 0.2, 1]);
-  const list = O.all.filter(a => a.lat != null && a.alt != null && O.distMi(here.lat, here.lon, a.lat, a.lon) <= SKY_RANGE_MI);
+  const mine = O.aboard && O.aboard.hex, range = skyRange();
+  if (range !== lastRange) { lastRange = range; O.setSkyRange(range); }   // took off or landed with the sky view open
+  const list = O.all.filter(a => a.lat != null && a.alt != null && a.hex !== mine && O.distMi(here.lat, here.lon, a.lat, a.lon) <= range);
   // A flight the user is tracking is always shown, however far away; beyond the horizon it sits on the horizon line.
   const tr = O.tracked, trHex = tr && tr.lat != null ? tr.hex : null;
   if (trHex && !list.some(a => a.hex === trHex)) list.push({ ...tr, alt: tr.alt ?? 0 });
   const items = list.map(a => {
     const isTr = a.hex === trHex;
     const p = extrapolate(a, now, isTr && !O.all.some(x => x.hex === trHex) ? O.trackUpdated : 0), sp = skyPoint(here, p);
-    const far = isTr && sp.dM > SKY_RANGE_MI * 1609.344;
-    return { a, p, sp, isTr, far, v: fromAzEl(sp.az, far ? Math.max(sp.el, 0.6) : sp.el) };
+    const far = isTr && sp.dM > range * 1609.344;
+    return { a, p, sp, isTr, far, v: fromAzEl(sp.az, far ? Math.max(sp.el, 0.6 - horizonDip()) : sp.el) };
   }).sort((x, y) => y.sp.range - x.sp.range);           // far first, near on top
   const edge = [];
   for (const it of items) {
@@ -458,7 +467,8 @@ function drawAircraft(B, T, here, now) {
     // Label below the aircraft.
     const name = O.flightLabel(it.a);
     let typ = O.typeName(it.a) || ''; if (typ.length > 26) typ = typ.slice(0, 25) + '…';
-    const line2 = `${fmtAltShort(it.p.alt)} · ${fmtRange(it.sp.range)} · ${Math.round(it.sp.el)}° up`;
+    const e = Math.round(it.sp.el);
+    const line2 = `${fmtAltShort(it.a.alt)} · ${fmtRange(it.sp.range)} · ${e < 0 ? `${-e}° down` : `${e}° up`}`;
     const asp = aspect(it.sp, it.a);
     ctx.font = '700 18px -apple-system,system-ui,sans-serif';
     const w1 = ctx.measureText(name).width;
@@ -533,8 +543,9 @@ function drawAircraft(B, T, here, now) {
 function drawStatus(B) {
   const az = norm360(deg(Math.atan2(B.f[0], B.f[1]))), el = deg(Math.asin(Math.max(-1, Math.min(1, B.f[2]))));
   $('ar-facing').textContent = `Facing ${CARD[Math.round(az / 45) % 8]} ${Math.round(az)}° · ${el >= 0 ? 'up' : 'down'} ${Math.abs(Math.round(el))}°`;
-  const here = O.here, n = here ? O.all.filter(a => O.distMi(here.lat, here.lon, a.lat, a.lon) <= SKY_RANGE_MI).length : 0;
-  $('ar-count').textContent = n ? `${n} aircraft within ${O.metric ? '16 km' : '10 mi'}` : `No aircraft within ${O.metric ? '16 km' : '10 mi'} right now`;
+  const here = O.here, n = here ? O.all.filter(a => a.hex !== (O.aboard && O.aboard.hex) && O.distMi(here.lat, here.lon, a.lat, a.lon) <= skyRange()).length : 0;
+  const rTxt = O.metric ? `${Math.round(skyRange() * 1.609)} km` : `${skyRange()} mi`;
+  $('ar-count').textContent = n ? `${n} aircraft within ${rTxt}` : `No aircraft within ${rTxt} right now`;
   const poor = view.accuracy != null && (view.accuracy < 0 || view.accuracy > 25);
   const hint = $('ar-hint');
   if (hint.dataset.locked) return;
@@ -626,7 +637,7 @@ async function open() {
   window.addEventListener('deviceorientation', onOrientation, true);
   if (stream) { video.srcObject = stream; video.hidden = false; cameraOn = true; try { await video.play(); } catch { /* shown when ready */ } }
   else { video.hidden = true; cameraOn = false; }
-  O.setSkyRange(SKY_RANGE_MI);
+  lastRange = skyRange(); O.setSkyRange(lastRange);
   roll = 0; rollQ = 0; placeHUD();
   running = true; frame();
   try { await navigator.wakeLock?.request('screen'); } catch { /* optional */ }
