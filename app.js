@@ -338,7 +338,9 @@ function startLocation() {
       // GPS height (metres) and ground speed (m/s), when the phone gives them. Airborne: high, or moving faster than any car.
       const altM = typeof c.altitude === 'number' && (c.altitudeAccuracy == null || c.altitudeAccuracy < 150) ? c.altitude : null;
       const airborne = altM != null && (altM > 3500 || (altM > 600 && typeof c.speed === 'number' && c.speed > 45));
-      here = { lat: c.latitude, lon: c.longitude, acc: c.accuracy, altM, airborne, heading: typeof c.heading === 'number' ? c.heading : null };
+      gps = { lat: c.latitude, lon: c.longitude, acc: c.accuracy, altM, airborne, heading: typeof c.heading === 'number' ? c.heading : null, at: Date.now() };
+      if (!ride.hex) here = gps;
+      else if (here && !airborne && distMi(gps.lat, gps.lon, here.lat, here.lon) > 15) endRide();   // a fresh fix far from the plane: not on it
       locError = null; if (first) poll(true);
     },
     e => { locError = e.code === 1 ? 'Location permission is off. Allow it for this site, or set a fixed point in Settings.' : 'Couldn’t get your location yet.'; render(); },
@@ -353,6 +355,7 @@ async function poll(now) {
   clearTimeout(pollTimer);
   if (document.hidden && !cfg.kiosk && !now) return; // background tabs pause between refreshes
   if (!here && cfg.demo) here = { lat: cfg.lat ?? 30.6, lon: cfg.lon ?? -97.2, fixed: true }; // demo needs a centre
+  if (ride.hex) await followRide();
   if (here) {
     try {
       let { list, label } = await getTraffic(here.lat, here.lon);
@@ -364,8 +367,9 @@ async function poll(now) {
         const tr = state.trails.get(a.hex) || []; tr.push([a.lat, a.lon]); if (tr.length > 12) tr.shift(); state.trails.set(a.hex, tr);
       }
       for (const k of state.trails.keys()) if (!seen.has(k)) state.trails.delete(k);
-      state.aboard = here.airborne ? aboardOf(list) : null;
-      if (state.aboard) list = list.filter(a => a !== state.aboard);
+      state.aboard = ride.hex ? (list.find(a => a.hex === ride.hex) || ride.a) : (here.airborne ? aboardOf(list) : null);
+      if (state.aboard && !ride.hex && !ride.declined.has(state.aboard.hex)) startRide(state.aboard);
+      if (state.aboard) list = list.filter(a => a.hex !== state.aboard.hex);
       const inside = list.filter(a => a.dist <= cfg.radiusMi && (cfg.showGround || !a.ground)).sort((x, y) => x.dist - y.dist);
       state.wider = list.length;
       if (inside.length) state.last = { name: flightLabel(inside[0]), at: Date.now() };
@@ -460,6 +464,39 @@ function stopTrack() {
   render();
 }
 /* ---------- when you're flying ---------- */
+// Riding a flight: once Spot-Air knows which aircraft you're on (recognised from GPS, or "I'm on this flight"),
+// it follows that aircraft's own broadcast position and altitude as yours, so it keeps working when the
+// phone's GPS drops out at cruise. It lets go when the aircraft lands, or when you say you're not on it.
+const RIDE_KEY = 'spotair.ride';
+let gps = null;
+const ride = { hex: '', callsign: '', a: null, since: 0, lastSeen: 0, declined: new Set() };
+(function loadRide() {
+  const r = store(RIDE_KEY);
+  if (r && r.hex && Date.now() - r.since < 20 * 3600e3) Object.assign(ride, { hex: r.hex, callsign: r.callsign || '', since: r.since });
+})();
+function startRide(a) {
+  Object.assign(ride, { hex: a.hex, callsign: a.callsign || '', a, since: Date.now(), lastSeen: Date.now() });
+  store(RIDE_KEY, { hex: ride.hex, callsign: ride.callsign, since: ride.since });
+}
+function endRide(declined) {
+  if (declined && ride.hex) ride.declined.add(ride.hex);
+  Object.assign(ride, { hex: '', callsign: '', a: null, since: 0, lastSeen: 0 });
+  store(RIDE_KEY, {});
+  state.aboard = null;
+  here = gps || (cfg.locMode === 'fixed' && cfg.lat != null ? { lat: cfg.lat, lon: cfg.lon, fixed: true } : null);
+}
+async function followRide() {
+  let a = null;
+  for (const url of TRACK_URLS.hex(ride.hex)) {
+    try { const found = normalize(await fetchJSON(viaRelay(url))); a = found[0] || null; break; } catch { /* try the other network */ }
+  }
+  if (a) {
+    ride.a = a; ride.lastSeen = Date.now();
+    if (a.ground || (a.gs != null && a.gs < 50)) { endRide(); return; }      // landed: back to the phone's own location
+    const ft = a.altGeom ?? a.alt;
+    here = { lat: a.lat, lon: a.lon, altM: ft != null ? ft * 0.3048 : (gps && gps.altM), airborne: true, heading: a.track, riding: true };
+  } else if (Date.now() - ride.lastSeen > 30 * 60e3) endRide();               // not seen for 30 min: probably landed out of coverage
+}
 // The aircraft you're sitting in: closest one, at your height, going your way.
 function aboardOf(list) {
   if (!here || !here.airborne || here.altM == null) return null;
@@ -488,14 +525,14 @@ function relAlt(a) {
 }
 function aboardHTML() {
   const a = state.aboard;
-  if (!a || !here?.airborne) return '';
+  if (!a || !(here?.airborne || ride.hex)) return '';
   const mph = a.gs != null ? a.gs * 1.15078 : 0, r = routeOf(a), notes = [];
   if (r && r.to && r.to.lat != null && mph > 60) {
     const d = distMi(a.lat, a.lon, r.to.lat, r.to.lon), min = Math.round(d / mph * 60 + (d > 60 ? 8 : 3));
     notes.push(`About ${min < 90 ? min + ' min' : Math.floor(min / 60) + ' h ' + (min % 60) + ' min'} to ${r.to.code}`);
   }
   return `<article class="card trackcard" data-open="${a.hex}" tabindex="0" aria-label="You're aboard ${esc(flightLabel(a))}, tap for details">
-    <div class="tk"><b>You're aboard</b></div>
+    <div class="tk"><b>You're aboard${ride.hex ? ' · following this flight' : ''}</b><button type="button" data-act="unride">Not on this flight</button></div>
     <header class="head"><div class="logo">${logoHTML(a)}</div><div class="ident"><h2 class="fno">${esc(flightLabel(a))}</h2>${airlineName(a) ? `<div class="airline">${esc(airlineName(a))}</div>` : ''}</div>
       <div class="where"><b>${fmtAlt(a)}</b><span>${a.gs != null ? fmtSpd(a.gs) : ''}</span></div></header>
     ${notes.map(l => `<p class="tline">${esc(l)}</p>`).join('')}
@@ -524,8 +561,9 @@ function trackNotes(a) {
 }
 function trackHTML() {
   if (!track.q) return '';
+  if (ride.hex && track.a && track.a.hex === ride.hex) return '';      // the "You're aboard" card already shows it
   const a = track.a;
-  const stop = '<button type="button" data-act="untrack">Stop</button>';
+  const stop = `${track.a && ride.hex !== track.a.hex ? '<button type="button" data-act="ride">I’m on this flight</button> ' : ''}<button type="button" data-act="untrack">Stop</button>`;
   if (!a) {
     const msg = track.status === 'searching' ? 'Searching the network…'
       : track.status === 'needs the relay' ? 'Tracking needs the relay.'
@@ -965,6 +1003,8 @@ document.addEventListener('click', ev => {
   const act = ev.target.closest('[data-act]')?.dataset.act;
   if (act === 'close') return closeDetail();
   if (act === 'untrack') return stopTrack();
+  if (act === 'ride') { if (track.a) { ride.declined.delete(track.a.hex); startRide(track.a); poll(true); } return; }
+  if (act === 'unride') { endRide(true); render(); poll(true); return; }
   if (act === 'settings') return openSettings();
   if (act === 'retry') return poll(true);
   if (act === 'retryLoc') { startLocation(); render(); return; }

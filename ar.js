@@ -443,7 +443,7 @@ function drawAircraft(B, T, here, now) {
   const list = O.all.filter(a => a.lat != null && a.alt != null && a.hex !== mine && O.distMi(here.lat, here.lon, a.lat, a.lon) <= range);
   // A flight the user is tracking is always shown, however far away; beyond the horizon it sits on the horizon line.
   const tr = O.tracked, trHex = tr && tr.lat != null ? tr.hex : null;
-  if (trHex && !list.some(a => a.hex === trHex)) list.push({ ...tr, alt: tr.alt ?? 0 });
+  if (trHex && trHex !== mine && !list.some(a => a.hex === trHex)) list.push({ ...tr, alt: tr.alt ?? 0 });
   const items = list.map(a => {
     const isTr = a.hex === trHex;
     const p = extrapolate(a, now, isTr && !O.all.some(x => x.hex === trHex) ? O.trackUpdated : 0), sp = skyPoint(here, p);

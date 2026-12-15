@@ -59,6 +59,7 @@ On a plane (with the plane's Wi-Fi for data; GPS keeps working in airplane mode)
 
 - pins a **You're aboard** card for the flight you're on (the aircraft right at your position, height and heading) and leaves it out of the lists and the sky view;
 - shows other aircraft's altitude **relative to you** ("4,000 ft below");
+- **follows that flight** from then on: the aircraft's own broadcast position and altitude stand in for yours, so Spot-Air keeps working when the phone's GPS drops out at cruise (common on every phone). It lets go when the aircraft lands, after 30 minutes without seeing it, or when you tap **Not on this flight**. Without any GPS fix, track your flight and tap **I'm on this flight** on its card;
 - in the sky view, reaches out to **40 miles**, places aircraft using their GPS heights (the same reference as your phone's), and draws the horizon where it really is: about 3° below eye level at 30,000 ft. Aircraft below you show as "2° down".
 
 ## Track a flight
