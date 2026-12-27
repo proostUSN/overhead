@@ -19,6 +19,9 @@ The free ADS-B networks don't let web pages on other sites read their data (no C
 
 ## Install on your phone
 
+The first time someone opens Spot-Air in a phone browser, a "Make it an app!" sheet slides up after 2.5 seconds with that phone's own steps: **Share → Add to Home Screen** on iPhone (with a tip for when the Share button is hidden), or **⋮ → Install app** on Android (a one-tap **Install app** button when Chrome offers one). It never appears on a computer, in the installed app, on the patio display, or over the sky view or another open box. Closing it keeps it away for 30 days; **Settings → Install Spot-Air as an app** reopens it.
+
+
 - **iPhone (Safari):** open the link, tap Share, then **Add to Home Screen**.
 - **Android (Chrome):** open the link, tap the ⋮ menu, then **Install app** (or **Add to Home screen**).
 

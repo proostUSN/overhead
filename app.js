@@ -585,6 +585,59 @@ function trackHTML() {
     ${progressHTML(a)}
   </article>`;
 }
+/* ---------- "Make it an app!" welcome sheet ---------- */
+// First visit in a phone browser: after 2.5 s, a bottom sheet with that phone's own steps to add Spot-Air to the
+// Home Screen (or a one-tap Install button when Android Chrome offers one). Closing it saves the time; it doesn't
+// come back for 30 days. Settings → "Install Spot-Air as an app" reopens it any time.
+function initInstallUI() {
+  const dlg = $('installDialog');
+  let deferredInstallPrompt;
+  const ua = navigator.userAgent;
+  const isIos = /iphone|ipad|ipod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const isAndroid = /android/i.test(ua);
+  const isStandalone = window.matchMedia?.('(display-mode: standalone)').matches || navigator.standalone === true;
+  const isPhone = (isIos || isAndroid) && window.matchMedia?.('(pointer: coarse)').matches;
+  const WELCOME_KEY = 'spotair.welcomeSeen', AGAIN_MS = 30 * 24 * 3600e3;
+  const SHARE_ICON = '<svg class="share-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3m0 0L8 7m4-4 4 4M7 10H5v11h14V10h-2"/></svg>';
+  const show = () => {
+    const canPrompt = Boolean(deferredInstallPrompt);
+    $('installNow').hidden = !canPrompt;
+    $('installSteps').hidden = canPrompt;
+    $('installHint').hidden = !isIos;
+    $('installPath').innerHTML = isIos
+      ? `Tap <strong>Share ${SHARE_ICON}</strong> → <strong>Add to Home Screen</strong>`
+      : isAndroid ? 'Tap <strong>⋮</strong> → <strong>Install app</strong> (or <strong>Add to Home screen</strong>)'
+      : 'Use your browser’s menu to install this site as an app.';
+    if (!dlg.open) dlg.showModal();
+  };
+  // Never over the patio display, the sky view, or another open box: wait and try again.
+  const busy = () => cfg.kiosk || document.querySelector('dialog[open]') || ($('ar') && !$('ar').hidden);
+  const maybe = (tries = 0) => {
+    if (!isPhone || isStandalone || cfg.kiosk) return;
+    let seen = 0; try { seen = Number(localStorage.getItem(WELCOME_KEY)) || 0; } catch {}
+    if (Date.now() - seen < AGAIN_MS) return;
+    if (busy()) { if (tries < 20) setTimeout(() => maybe(tries + 1), 5000); return; }
+    show();
+  };
+  const remember = () => { try { localStorage.setItem(WELCOME_KEY, String(Date.now())); } catch {} };
+  $('installButton').addEventListener('click', () => { const st = $('settings'); if (st.open) st.close(); show(); });
+  $('installNow').addEventListener('click', async () => {
+    if (!deferredInstallPrompt) return;
+    deferredInstallPrompt.prompt(); await deferredInstallPrompt.userChoice; deferredInstallPrompt = undefined; dlg.close();
+  });
+  $('installLater').addEventListener('click', () => dlg.close());
+  dlg.querySelector('.dialog-close').addEventListener('click', () => dlg.close());
+  dlg.addEventListener('close', remember);
+  dlg.addEventListener('click', e => {                     // a tap outside the sheet closes it (not a tap on its blank space)
+    if (e.target !== dlg) return;
+    const r = dlg.getBoundingClientRect();
+    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) dlg.close();
+  });
+  window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); deferredInstallPrompt = e; });
+  window.addEventListener('appinstalled', () => { $('installRow').hidden = true; if (dlg.open) dlg.close(); });
+  $('installRow').hidden = isStandalone || !(isIos || isAndroid);
+  setTimeout(maybe, 2500);
+}
 function initTrackUI() {
   const trackDlg = $('trackDlg');
   $('trackBtn').addEventListener('click', () => {
@@ -1103,6 +1156,7 @@ if ('serviceWorker' in navigator && window.isSecureContext && location.protocol 
 startLocation();
 if (cfg.kiosk) wake();
 initTrackUI();
+initInstallUI();
 render();
 poll(true);
 pollTrack(true);
